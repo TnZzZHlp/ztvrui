@@ -98,6 +98,25 @@ impl ZeroTierService {
             .await
             .map_err(|e| AppError::ZeroTierError(format!("Failed to forward request: {}", e)))
     }
+
+    pub async fn get_json(&self, endpoint: &str) -> Result<serde_json::Value> {
+        let response = self
+            .forward_request(endpoint, None, Method::GET, None, Bytes::new())
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(AppError::ZeroTierError(format!(
+                "GET {} returned {}",
+                endpoint, status
+            )));
+        }
+        let body = response
+            .bytes()
+            .await
+            .map_err(|e| AppError::ZeroTierError(format!("Failed to read response: {}", e)))?;
+        serde_json::from_slice(&body)
+            .map_err(|e| AppError::ZeroTierError(format!("Invalid JSON from {}: {}", endpoint, e)))
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 [package]
 edition = "2021"
 name = "backend"
-version = "0.3.6"
+version = "0.3.7"
 
 [dependencies]
 # Web framework
@@ -9,7 +9,7 @@ axum = "0.8.6"
 tower-http = { version = "0.6.6", features = ["trace"] }
 
 # Async runtime
-tokio = { version = "1.43.1", features = ["fs", "macros", "net", "rt-multi-thread", "sync"] }
+tokio = { version = "1.43.1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 # Serialization
 serde = { version = "1.0.216", features = ["derive"] }
@@ -24,6 +24,7 @@ chrono = "0.4"
 jsonwebtoken = "9.3"
 # Configuration & CLI
 clap = { version = "4.5.23", features = ["derive"] }
+rpassword = "7"
 
 # Static files
 include_dir = "0.7.4"

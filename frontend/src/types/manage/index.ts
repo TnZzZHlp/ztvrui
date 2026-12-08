@@ -28,3 +28,14 @@ export interface RefreshResponse {
   expires_at: number
   message: string
 }
+
+export interface MemberLastSeen {
+  lastSeen: number | null
+  online: boolean
+}
+
+export interface NetworkLastSeenResponse {
+  now: number
+  onlineThresholdMs: number
+  members: Record<string, MemberLastSeen>
+}

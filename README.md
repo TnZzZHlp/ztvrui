@@ -12,6 +12,7 @@
 - Network list, creation, QR code sharing, and password/ID-protected deletion
 - Network overview management: name, privacy, MTU, multicast limit, broadcast, IPv4/IPv6 assignment modes, IP assignment pools, routes, DNS, and flow rules
 - Member management: pre-authorize/add members manually, search & status filtering, inline rename, authorization, auto-IP assignment, bridging, and IP editing
+- Member Last Seen and online status based on peer activity observed by the controller. Timestamps are saved in `last_seen.json` next to the config and survive restarts.
 - Built-in EN / 简体中文 language switcher, credential update with current-password verification & session invalidation, and API key proxy support
 
 ## Preview
@@ -44,24 +45,40 @@
 
 ## Installation
 
-#### First
+Install [ZeroTier One](https://www.zerotier.com/download/) and start its service first.
 
-Install ZeroTier One and start the service. You can find the installation instructions on the [official website](https://www.zerotier.com/download/).
-
-And then download the example [configuration file](example.config.json) from the repository and modify it according to your needs.
-
-The default username is `admin` and the default password is `password`. You can change the password by modifying the configuration file and using bcrypt to hash the new password. You can encrypt the password using [bcrypt.online](https://bcrypt.online/).
-
-Or you can change the password by WebUI after the first login (requires verifying the current password and automatically invalidates previous sessions).
-
-You can find the method to obtain the ZeroTier authtoken from the [ZeroTier docs](https://docs.zerotier.com/api/tokens#zerotierone-service-token).
-For Linux users, you can use the following command to get the authtoken:
+### One-click install (Linux x86_64 only)
 
 ```bash
-cat /var/lib/zerotier-one/authtoken.secret
+curl -fsSL https://raw.githubusercontent.com/TnZzZHlp/ztvrui/main/install.sh | sudo bash
 ```
 
-**Example Configuration File**
+The installer verifies the release checksum, installs `/usr/local/bin/ztvrui`, and creates `/etc/ztvrui/config.json` only if it does not exist. It enables and starts the service when systemd is active. Set `ZTVRUI_VERSION` in the installer's environment to select a release tag instead of the latest release.
+
+On a fresh install, WebUI login is disabled until you run `sudo ztvrui reset-password -c /etc/ztvrui/config.json`. Then run `sudo systemctl restart ztvrui.service` if using systemd, or start ZTVRUI manually with the same config path. The default address for the one-click install is http://127.0.0.1:7000.
+
+### Manual install
+
+Download and extract a [release](https://github.com/TnZzZHlp/ztvrui/releases/latest), then copy [`example.config.json`](example.config.json) to `config.json` and edit it. The example uses `admin` / `password`; set a new password before starting the server.
+
+```bash
+./ztvrui reset-password -c config.json
+./ztvrui -c config.json
+```
+
+## Configuration
+
+Use `-c <PATH>` or `--config <PATH>` to select a config file explicitly. Without this flag, ZTVRUI looks for the first existing file in XDG order:
+
+1. `$XDG_CONFIG_HOME/ztvrui/config.json` if `XDG_CONFIG_HOME` is non-empty and absolute; otherwise `$HOME/.config/ztvrui/config.json` if `HOME` is set and non-empty.
+2. `ztvrui/config.json` under each absolute, non-empty directory in the colon-separated `$XDG_CONFIG_DIRS`. If unset or empty, the system XDG path is `/etc/xdg/ztvrui/config.json`.
+3. `/etc/ztvrui/config.json` as the final Unix system fallback.
+
+If no config is found, ZTVRUI exits with an error listing the searched paths and a hint to create the file or pass `--config <PATH>`.
+
+Leave `zerotier.auth_token` empty to auto-discover the ZeroTier service token. On Linux, ZTVRUI tries `~/.zeroTierOneAuthToken` and then `/var/lib/zerotier-one/authtoken.secret`. To use a specific file, leave `auth_token` empty and set `zerotier.auth_token_file` to a readable path. A non-empty `auth_token` takes precedence over both.
+
+**Example configuration**
 
 ```json
 {
@@ -72,7 +89,7 @@ cat /var/lib/zerotier-one/authtoken.secret
   "listen": "0.0.0.0:7000",
   "api_keys": [],
   "zerotier": {
-    "auth_token": "your_zerotier_token",
+    "auth_token": "",
     "address": "http://127.0.0.1:9993"
   }
 }
@@ -90,14 +107,14 @@ curl -H "X-API-Key: your_api_key_for_automation" http://127.0.0.1:7000/ztapi/sta
 
 Deleting a network requires the current WebUI administrator password and the full network ID, including for API key clients. Send a JSON body with `password` and `confirmation_network_id` to `DELETE /ztapi/controller/network/{networkId}`; ID confirmation ignores surrounding whitespace and letter case. The deletion dialog supports copying and pasting the ID. Invalid confirmation returns 400, an incorrect password returns 403, and repeated password failures use the existing IP ban policy (429). Member deletion is unchanged.
 
-<br/>
-
-#### Second
-
-Download the latest release from the [release page](https://github.com/TnZzZHlp/ztvrui/releases/latest) and extract it.
-
-Run ztvrui with the configuration file.
+## Reset the administrator password
 
 ```bash
-./ztvrui -c config.json
+ztvrui reset-password
+ztvrui reset-password --username new-admin -c /path/to/config.json
+ztvrui reset-password --password '<NEW_PASSWORD>' -c /path/to/config.json
 ```
+
+Without `--password` (`-p`), the command prompts twice without echoing the password in a terminal. If stdin is redirected, it reads one line instead. Use the prompt or stdin to avoid exposing the password in process arguments or shell history. Omit `--username` (`-u`) to keep the current username. The `-c` flag works before or after the subcommand; if omitted, the normal XDG lookup applies.
+
+The command updates the config without needing access to the ZeroTier token. Restart any running ZTVRUI instance to load the new credentials. You can also change credentials in the WebUI by verifying the current password, which immediately invalidates existing sessions.

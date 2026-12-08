@@ -6,7 +6,7 @@ use axum::{
     http::{header, HeaderValue},
     middleware::{from_fn, from_fn_with_state, Next},
     response::Response,
-    routing::{any, post},
+    routing::{any, get, post},
     Router,
 };
 
@@ -50,9 +50,20 @@ pub fn app_routes(app_state: AppState) -> Router {
             crate::middleware::auth_middleware,
         ));
 
+    let last_seen_routes = Router::new()
+        .route(
+            "/network/{network_id}/last-seen",
+            get(get_network_last_seen),
+        )
+        .layer(from_fn_with_state(
+            app_state.clone(),
+            crate::middleware::auth_or_api_key_middleware,
+        ));
+
     let api_routes = Router::new()
         .route("/login", post(login))
         .merge(protected_api_routes)
+        .merge(last_seen_routes)
         .fallback(|| async { AppError::NotFound })
         .layer(from_fn(no_store_cache_middleware));
 

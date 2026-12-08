@@ -1,4 +1,5 @@
-use crate::services::{AuthService, ConfigService, IpBanService, ZeroTierService};
+use crate::services::last_seen::last_seen_path_for_config;
+use crate::services::{AuthService, ConfigService, IpBanService, LastSeenService, ZeroTierService};
 use crate::utils::extract_real_ip;
 use axum::http::HeaderMap;
 use std::net::{IpAddr, SocketAddr};
@@ -9,6 +10,7 @@ pub struct AppState {
     pub auth: AuthService,
     pub zerotier: ZeroTierService,
     pub ip_ban: IpBanService,
+    pub last_seen: LastSeenService,
 }
 
 impl AppState {
@@ -26,12 +28,17 @@ impl AppState {
             &app_config.info.password,
         );
         let zerotier = ZeroTierService::new(app_config.zerotier.clone());
+        let last_seen = LastSeenService::new(
+            zerotier.clone(),
+            last_seen_path_for_config(config.config_path()),
+        );
 
         Self {
             config,
             auth,
             zerotier,
             ip_ban: IpBanService::new(),
+            last_seen,
         }
     }
 

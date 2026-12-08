@@ -1,39 +1,68 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Copy, RefreshCw, Search, Settings2, Trash2, UserPlus } from 'lucide-vue-next'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Copy,
+  RefreshCw,
+  Search,
+  Settings2,
+  Trash2,
+  UserPlus,
+} from 'lucide-vue-next'
 import {
   createOrUpdateNetworkMember,
   deleteNetworkMember,
   getNetworkMemberById,
   listNetworkMemberIds,
 } from '@/api/zerotier/controller'
+import { getNetworkLastSeen } from '@/api/manage/lastSeen'
 import type {
   ControllerNetworkMemberInfo,
   ControllerNetworkMemberSettings,
 } from '@/types/zerotier/controller'
+import type { NetworkLastSeenResponse } from '@/types/manage'
 import { getErrorMessage, showSnackBar } from '@/utils/showSnackBar'
 import { copyToClipboard } from '@/utils/copyToClipboard'
 import { eventBus } from '@/utils/eventBus'
+import { formatAbsoluteTime, formatRelativeTime } from '@/utils/timeFormat'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AddMemberDialog from './member/AddMemberDialog.vue'
 import ModifyMemberIPDialog from './member/ModifyMemberIPDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { Switch } from '@/components/ui/switch'
 
 type StatusFilter = 'all' | 'authorized' | 'unauthorized'
+type LastSeenSort = 'none' | 'desc' | 'asc'
+
+interface LastSeenView {
+  state: 'online' | 'offline' | 'never'
+  label: string
+  title: string
+}
 
 const route = useRoute()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const members = ref<ControllerNetworkMemberInfo[]>([])
 const savedNames = new Map<string, string>()
 const editingMemberId = ref<string | null>(null)
 const loading = ref(false)
-const isFetching = ref(false)
+const memberRequest = shallowRef<symbol>()
+const isFetching = computed(() => memberRequest.value !== undefined)
+let lastSeenRequest: symbol | undefined
 let pollTimer: number | undefined
 
 const searchKeyword = ref('')
@@ -57,6 +86,73 @@ const filteredMembers = computed(() => {
     )
   })
 })
+
+const lastSeen = shallowRef<NetworkLastSeenResponse>()
+const lastSeenSort = ref<LastSeenSort>('none')
+
+const lastSeenViews = computed(() => {
+  const views: Record<string, LastSeenView> = {}
+  const snapshot = lastSeen.value
+  for (const member of filteredMembers.value) {
+    const info = snapshot?.members[member.id.toLowerCase()]
+    if (!snapshot || !info || info.lastSeen === null) {
+      views[member.id] = {
+        state: 'never',
+        label: t('network.member.never'),
+        title: t('network.member.neverHint'),
+      }
+    } else {
+      views[member.id] = {
+        state: info.online ? 'online' : 'offline',
+        label: info.online
+          ? t('network.member.online')
+          : formatRelativeTime(info.lastSeen, snapshot.now, locale.value),
+        title: formatAbsoluteTime(info.lastSeen),
+      }
+    }
+  }
+  return views
+})
+
+const sortedMembers = computed(() => {
+  if (lastSeenSort.value === 'none') return filteredMembers.value
+  const direction = lastSeenSort.value === 'desc' ? -1 : 1
+  const byId = lastSeen.value?.members
+  return [...filteredMembers.value].sort((a, b) => {
+    const va = byId?.[a.id.toLowerCase()]?.lastSeen ?? null
+    const vb = byId?.[b.id.toLowerCase()]?.lastSeen ?? null
+    if (va === null || vb === null) return va === vb ? 0 : va === null ? 1 : -1
+    return (va - vb) * direction
+  })
+})
+
+const toggleLastSeenSort = () => {
+  const next: Record<LastSeenSort, LastSeenSort> = { none: 'desc', desc: 'asc', asc: 'none' }
+  lastSeenSort.value = next[lastSeenSort.value]
+}
+
+const lastSeenAriaSort = computed(() =>
+  lastSeenSort.value === 'desc'
+    ? 'descending'
+    : lastSeenSort.value === 'asc'
+      ? 'ascending'
+      : 'none',
+)
+
+const fetchLastSeen = async (networkId: string) => {
+  if (lastSeenRequest) return
+  const request = Symbol()
+  lastSeenRequest = request
+  try {
+    const data = await getNetworkLastSeen(networkId)
+    if (route.params.networkId !== networkId || lastSeenRequest !== request) return
+    lastSeen.value = data
+  } catch (error) {
+    console.debug('Failed to fetch last seen:', error)
+  } finally {
+    if (lastSeenRequest === request) lastSeenRequest = undefined
+  }
+}
 
 const showConfirmDialog = ref(false)
 const confirmMessage = ref('')
@@ -143,18 +239,24 @@ const handleDeleteMember = async (member: ControllerNetworkMemberInfo) => {
 }
 
 const fetchMembers = async (showErrors = false) => {
-  const networkId = route.params.networkId as string
-  if (!networkId || isFetching.value) return
+  const networkId = route.params.networkId
+  if (typeof networkId !== 'string' || !networkId) return
+  void fetchLastSeen(networkId)
+  if (isFetching.value) return
 
-  isFetching.value = true
+  const request = Symbol()
+  memberRequest.value = request
+  const isCurrent = () => memberRequest.value === request && route.params.networkId === networkId
   if (members.value.length === 0) {
     loading.value = true
   }
 
   try {
     const memberIdsObj = await listNetworkMemberIds(networkId)
+    if (!isCurrent()) return
     const ids = Object.keys(memberIdsObj)
     const results = await Promise.allSettled(ids.map((id) => getNetworkMemberById(networkId, id)))
+    if (!isCurrent()) return
 
     const draftById = new Map<string, string>()
     if (editingMemberId.value) {
@@ -185,12 +287,14 @@ const fetchMembers = async (showErrors = false) => {
     )
     members.value = nextMembers
   } catch (error) {
-    if (showErrors) {
+    if (showErrors && isCurrent()) {
       showSnackBar(`${t('network.member.error')}: ${getErrorMessage(error)}`, 'error')
     }
   } finally {
-    loading.value = false
-    isFetching.value = false
+    if (memberRequest.value === request) {
+      memberRequest.value = undefined
+      loading.value = false
+    }
   }
 }
 
@@ -200,12 +304,15 @@ const handleMemberChanged = () => {
 
 watch(
   () => route.params.networkId,
-  (newId, oldId) => {
-    if (newId && newId !== oldId) {
-      members.value = []
-      savedNames.clear()
-      void fetchMembers(true)
-    }
+  () => {
+    memberRequest.value = undefined
+    lastSeenRequest = undefined
+    loading.value = false
+    editingMemberId.value = null
+    members.value = []
+    lastSeen.value = undefined
+    savedNames.clear()
+    void fetchMembers(true)
   },
 )
 
@@ -220,6 +327,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  memberRequest.value = undefined
+  lastSeenRequest = undefined
   eventBus.removeEventListener('networkMemberChanged', handleMemberChanged)
   if (pollTimer !== undefined) {
     clearInterval(pollTimer)
@@ -231,7 +340,9 @@ onBeforeUnmount(() => {
   <div class="flex flex-col gap-4 p-2 sm:p-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="relative min-w-[220px] flex-1">
-        <Search class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Search
+          class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+        />
         <Input v-model="searchKeyword" :placeholder="t('common.search')" class="pl-9" />
       </div>
 
@@ -287,6 +398,23 @@ onBeforeUnmount(() => {
             <TableHead class="w-[200px]">{{ t('network.member.name') }}</TableHead>
             <TableHead>{{ t('network.member.id') }}</TableHead>
             <TableHead>{{ t('network.ip') }}</TableHead>
+            <TableHead scope="col" :aria-sort="lastSeenAriaSort">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 hover:text-foreground"
+                :title="t('network.member.sortByLastSeen')"
+                @click="toggleLastSeenSort"
+              >
+                {{ t('network.member.lastSeen') }}
+                <ArrowDown v-if="lastSeenSort === 'desc'" class="h-3.5 w-3.5" aria-hidden="true" />
+                <ArrowUp
+                  v-else-if="lastSeenSort === 'asc'"
+                  class="h-3.5 w-3.5"
+                  aria-hidden="true"
+                />
+                <ArrowUpDown v-else class="h-3.5 w-3.5 opacity-50" aria-hidden="true" />
+              </button>
+            </TableHead>
             <TableHead class="text-center">{{ t('network.member.authorized') }}</TableHead>
             <TableHead class="text-center">{{ t('network.member.autoAssignIps') }}</TableHead>
             <TableHead class="text-center">{{ t('network.member.activeBridge') }}</TableHead>
@@ -295,21 +423,21 @@ onBeforeUnmount(() => {
         </TableHeader>
         <TableBody>
           <TableRow v-if="loading">
-            <TableCell :colspan="7" class="h-24 text-center text-muted-foreground">
+            <TableCell :colspan="8" class="h-24 text-center text-muted-foreground">
               {{ t('common.loading') }}
             </TableCell>
           </TableRow>
           <TableRow v-else-if="members.length === 0">
-            <TableCell :colspan="7" class="h-24 text-center text-muted-foreground">
+            <TableCell :colspan="8" class="h-24 text-center text-muted-foreground">
               {{ t('network.member.noMembers') }}
             </TableCell>
           </TableRow>
           <TableRow v-else-if="filteredMembers.length === 0">
-            <TableCell :colspan="7" class="h-24 text-center text-muted-foreground">
+            <TableCell :colspan="8" class="h-24 text-center text-muted-foreground">
               {{ t('common.noData') }}
             </TableCell>
           </TableRow>
-          <TableRow v-for="member in filteredMembers" :key="member.id">
+          <TableRow v-for="member in sortedMembers" :key="member.id">
             <TableCell>
               <Input
                 v-model="member.name"
@@ -356,10 +484,26 @@ onBeforeUnmount(() => {
               </div>
             </TableCell>
 
+            <TableCell class="whitespace-nowrap text-sm">
+              <span
+                v-if="lastSeenViews[member.id]?.state === 'online'"
+                class="inline-flex items-center gap-1.5 font-medium text-green-600 dark:text-green-500"
+                :title="lastSeenViews[member.id]?.title"
+              >
+                <span class="h-2 w-2 rounded-full bg-green-500" aria-hidden="true" />
+                {{ lastSeenViews[member.id]?.label }}
+              </span>
+              <span v-else class="text-muted-foreground" :title="lastSeenViews[member.id]?.title">
+                {{ lastSeenViews[member.id]?.label ?? '-' }}
+              </span>
+            </TableCell>
+
             <TableCell class="text-center">
               <Switch
                 :model-value="Boolean(member.authorized)"
-                @update:model-value="(checked: boolean) => updateMemberSetting(member, { authorized: checked })"
+                @update:model-value="
+                  (checked: boolean) => updateMemberSetting(member, { authorized: checked })
+                "
               />
             </TableCell>
 

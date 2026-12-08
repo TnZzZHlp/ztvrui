@@ -22,7 +22,10 @@ pub struct UserInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ZeroTierConfig {
+    #[serde(default)]
     pub auth_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token_file: Option<String>,
     pub address: String,
 }
 
